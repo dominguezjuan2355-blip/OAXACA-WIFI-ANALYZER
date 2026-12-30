@@ -23,6 +23,8 @@ import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -33,6 +35,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -162,25 +165,36 @@ class MainActivity : ComponentActivity() {
 
             MaterialTheme(
                 colorScheme = darkColorScheme(
-                    primary = Color.White,
-                    background = Color(0xFF080808),
-                    surface = Color(0xFF191919)
+                    primary = Color(0xFFC5E2FF),
+                    onPrimary = Color(0xFF101722),
+                    secondary = Color(0xFF9BCBFA),
+                    background = Color(0xFF070A10),
+                    surface = Color(0xFF151D2A)
                 )
             ) {
-                Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF080808)) {
+                Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF070A10)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(Color(0xFF080D17), Color(0xFF101827), Color(0xFF070A10))
+                                )
+                            )
+                    ) {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 22.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         item {
-                            Text("OAXACA / NETWORK TOOLS", color = Color.Gray, style = MaterialTheme.typography.labelMedium)
-                            Text("WiFi Analyzer", color = Color.White, style = MaterialTheme.typography.headlineLarge)
-                            Text("Centro de diagnóstico de tu red", color = Color.LightGray)
+                            Text("OAXACA  /  NETWORK TOOLS", color = Color(0xFF9BCBFA), style = MaterialTheme.typography.labelMedium)
+                            Text("WiFi Analyzer", color = Color(0xFFF1F7FF), style = MaterialTheme.typography.headlineLarge)
+                            Text("LIQUID GLASS  ·  Centro de diagnóstico", color = Color(0xFFAFBED2), style = MaterialTheme.typography.bodyMedium)
                         }
 
                         item {
-                            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF191919)), shape = RoundedCornerShape(20.dp)) {
+                            GlassCard(shape = RoundedCornerShape(20.dp)) {
                                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                                     Text("ESTADO DE RED", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
                                     Text(status, color = Color.White)
@@ -241,9 +255,9 @@ class MainActivity : ComponentActivity() {
                         item { ChannelAdvice(networks) }
 
                         item {
-                            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF191919)), shape = RoundedCornerShape(18.dp)) {
+                            GlassCard(shape = RoundedCornerShape(18.dp)) {
                                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("HISTORIAL LOCAL", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                                    Text("HISTORIAL LOCAL", color = Color(0xFF9BCBFA), style = MaterialTheme.typography.labelSmall)
                                     Text("Últimas pruebas de estabilidad", color = Color.White, style = MaterialTheme.typography.titleMedium)
                                     if (history.isEmpty()) {
                                         Text("Aún no hay pruebas guardadas.", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
@@ -289,6 +303,7 @@ class MainActivity : ComponentActivity() {
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
+                    }
                     }
                 }
             }
@@ -601,6 +616,36 @@ private fun runLatencyTest(): LatencyTest {
 private fun formatDate(timestamp: Long): String =
     SimpleDateFormat("dd/MM HH:mm", Locale("es", "MX")).format(Date(timestamp))
 
+
+@Composable
+private fun GlassCard(
+    shape: RoundedCornerShape = RoundedCornerShape(22.dp),
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val glassFill = Brush.linearGradient(
+        colors = listOf(
+            Color(0xFF293A50).copy(alpha = 0.66f),
+            Color(0xFF151E2C).copy(alpha = 0.82f),
+            Color(0xFF202D3E).copy(alpha = 0.68f)
+        )
+    )
+    val glassEdge = Brush.linearGradient(
+        colors = listOf(
+            Color.White.copy(alpha = 0.38f),
+            Color.White.copy(alpha = 0.08f),
+            Color(0xFF9BCBFA).copy(alpha = 0.26f)
+        )
+    )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(glassFill, shape)
+            .border(1.dp, glassEdge, shape)
+            .padding(1.dp),
+        content = content
+    )
+}
+
 @Composable
 private fun LatencyResultCard(result: LatencyTest) {
     Spacer(Modifier.height(8.dp))
@@ -631,9 +676,9 @@ private fun Metric(label: String, value: String) {
 
 @Composable
 private fun ConnectionCard(connected: ConnectedWifi?) {
-    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF191919)), shape = RoundedCornerShape(18.dp)) {
+    GlassCard(shape = RoundedCornerShape(18.dp)) {
         Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Text("TU CONEXIÓN", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+            Text("TU CONEXIÓN", color = Color(0xFF9BCBFA), style = MaterialTheme.typography.labelSmall)
             if (connected == null) {
                 Text("Conéctate al Wi-Fi y pulsa Escanear para ver los datos.", color = Color.LightGray)
             } else {
@@ -663,9 +708,9 @@ private fun InfoRow(label: String, value: String) {
 
 @Composable
 private fun RouterPanelCard(gateway: String?, onOpen: () -> Unit) {
-    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF191919)), shape = RoundedCornerShape(18.dp)) {
+    GlassCard(shape = RoundedCornerShape(18.dp)) {
         Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Text("ADMINISTRACIÓN DEL ROUTER", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+            Text("ADMINISTRACIÓN DEL ROUTER", color = Color(0xFF9BCBFA), style = MaterialTheme.typography.labelSmall)
             Text(gateway ?: "Router no detectado", color = Color.White, style = MaterialTheme.typography.titleMedium)
             Text(
                 if (gateway != null) "Abre el panel local del equipo para revisar sus ajustes."
@@ -712,9 +757,9 @@ private fun SmartAdvisor(
             "La señal está en un nivel ${signalLabel(connected.rssi).lowercase(Locale("es", "MX"))}. Compara la velocidad y estabilidad antes y después de mover el router."
     }
 
-    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF191919)), shape = RoundedCornerShape(18.dp)) {
+    GlassCard(shape = RoundedCornerShape(18.dp)) {
         Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("ASISTENTE OAXACA · RECOMENDADOR LOCAL", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+            Text("ASISTENTE OAXACA · RECOMENDADOR LOCAL", color = Color(0xFF9BCBFA), style = MaterialTheme.typography.labelSmall)
             Text("¿Para qué usas tu Wi-Fi?", color = Color.White, style = MaterialTheme.typography.titleMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 UsageMode.values().forEach { mode ->
@@ -748,9 +793,9 @@ private fun ChannelAdvice(networks: List<WifiNetwork>) {
     val best24 = channels24.minByOrNull { counts24[it] ?: 0 }
     val best5 = channels5.minByOrNull { counts5[it] ?: 0 }
     val count6 = networks.count { it.band == "6 GHz" }
-    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF191919)), shape = RoundedCornerShape(18.dp)) {
+    GlassCard(shape = RoundedCornerShape(18.dp)) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Text("ANÁLISIS DE CANALES", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+            Text("ANÁLISIS DE CANALES", color = Color(0xFF9BCBFA), style = MaterialTheme.typography.labelSmall)
             Text("2.4 GHz", color = Color.White, style = MaterialTheme.typography.titleMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 channels24.forEach { channel ->
@@ -779,7 +824,7 @@ private fun ChannelAdvice(networks: List<WifiNetwork>) {
 
 @Composable
 private fun NetworkCard(network: WifiNetwork) {
-    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF191919)), shape = RoundedCornerShape(16.dp)) {
+    GlassCard(shape = RoundedCornerShape(16.dp)) {
         Column(Modifier.fillMaxWidth().padding(15.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(network.ssid, color = Color.White, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
