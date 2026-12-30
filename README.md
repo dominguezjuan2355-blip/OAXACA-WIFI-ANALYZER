@@ -1,15 +1,20 @@
 # OAXACA WiFi Analyzer
 
-Aplicación Android nativa con Kotlin y Jetpack Compose para observar redes Wi-Fi cercanas.
+Aplicación Android nativa en Kotlin + Jetpack Compose para diagnosticar redes Wi-Fi cercanas.
 
-## Primera versión
-- Lista redes visibles que Android permita reportar.
-- Muestra intensidad de señal (RSSI), banda, frecuencia y canal.
+## Funciones de la versión 1.1.0
+- Escaneo de redes cercanas que Android permita consultar.
+- SSID, banda, canal, frecuencia e intensidad RSSI.
+- Etiqueta de calidad de señal y barra visual.
+- Comparación de redes visibles en canales 1, 6 y 11 de 2.4 GHz.
+- Prueba de conectividad HTTPS con tiempo de respuesta aproximado.
 - Interfaz oscura minimalista.
-- Compilación APK de depuración mediante GitHub Actions.
+- Compilación automática de APK de depuración con GitHub Actions.
 
-## Limitaciones
-Android puede limitar la frecuencia de escaneo y devolver resultados en caché. El sistema puede exigir que los servicios de ubicación estén activados. Esta versión no modifica el router ni mide la velocidad de Internet.
+## Importante
+Android controla la frecuencia de escaneo y puede entregar resultados en caché. Para escanear, concede el permiso de ubicación y activa Ubicación en el teléfono. La recomendación de canal solo cuenta redes detectadas; no mide toda la interferencia ni garantiza el mejor canal. La app no cambia la configuración del router.
 
-## Compilar
-En GitHub abre Actions, ejecuta Android APK y descarga el artefacto OAXACA-WIFI-ANALYZER-debug.
+La prueba HTTPS mide el tiempo de una solicitud al servicio de conectividad de Google; no es una medición profesional de velocidad ni un ping ICMP.
+
+## Descargar APK
+Abre **Actions**, entra al flujo **Android APK**, selecciona una ejecución que termine en verde y descarga el artefacto **OAXACA-WIFI-ANALYZER-debug**.
