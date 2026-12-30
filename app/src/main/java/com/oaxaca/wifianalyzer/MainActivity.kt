@@ -9,6 +9,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.location.LocationManager
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
@@ -39,20 +40,58 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToLong
 
 private data class WifiNetwork(
     val ssid: String,
     val rssi: Int,
     val frequency: Int,
     val channel: Int,
-    val band: String
+    val band: String,
+    val security: String
 )
 
-private data class InternetTest(val message: String, val milliseconds: Long? = null)
-private data class SpeedTest(val message: String, val mbps: Double? = null)
-private data class ConnectedWifi(val ssid: String, val rssi: Int, val frequency: Int, val channel: Int)
+private data class ConnectedWifi(
+    val ssid: String,
+    val rssi: Int,
+    val frequency: Int,
+    val channel: Int,
+    val band: String,
+    val linkSpeed: Int,
+    val standard: String,
+    val localIp: String,
+    val gateway: String,
+    val dns1: String,
+    val dns2: String
+)
+
+private data class LatencyTest(
+    val averageMs: Long?,
+    val jitterMs: Long?,
+    val minMs: Long?,
+    val maxMs: Long?,
+    val dnsMs: Long?,
+    val successes: Int,
+    val failures: Int,
+    val note: String
+)
+
+private data class TestHistory(
+    val timestamp: Long,
+    val averageMs: Long,
+    val jitterMs: Long,
+    val failures: Int
+)
+
+private enum class UsageMode(val label: String) {
+    GAMING("Juegos"), STREAMING("Streaming"), RANGE("Alcance")
+}
 
 class MainActivity : ComponentActivity() {
     private lateinit var wifi: WifiManager
@@ -85,27 +124,29 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             var networks by remember { mutableStateOf(emptyList<WifiNetwork>()) }
+            var connected by remember { mutableStateOf<ConnectedWifi?>(null) }
             var status by remember { mutableStateOf("Listo para analizar") }
-            var internetTest by remember { mutableStateOf<InternetTest?>(null) }
-            var speedTest by remember { mutableStateOf<SpeedTest?>(null) }
-            var testingInternet by remember { mutableStateOf(false) }
-            var testingSpeed by remember { mutableStateOf(false) }
+            var latency by remember { mutableStateOf<LatencyTest?>(null) }
+            var history by remember { mutableStateOf(loadHistory()) }
+            var testingLatency by remember { mutableStateOf(false) }
+            var usage by remember { mutableStateOf(UsageMode.GAMING) }
             val scope = rememberCoroutineScope()
-            val gateway = remember { gatewayAddress() }
-            val connected = remember { connectedWifi() }
+            val gateway = connected?.gateway?.takeIf { it != "—" }
 
             updateStatus = { status = it }
             refreshNetworks = {
+                connected = readConnectedWifi()
                 if (hasLocationPermission() && isLocationEnabled()) {
                     try {
                         networks = wifi.scanResults
-                            .map {
+                            .map { result ->
                                 WifiNetwork(
-                                    ssid = it.SSID.takeIf(String::isNotBlank) ?: "Red oculta",
-                                    rssi = it.level,
-                                    frequency = it.frequency,
-                                    channel = channelFromFrequency(it.frequency),
-                                    band = if (it.frequency >= 4900) "5 GHz" else "2.4 GHz"
+                                    ssid = result.SSID.takeIf(String::isNotBlank) ?: "Red oculta",
+                                    rssi = result.level,
+                                    frequency = result.frequency,
+                                    channel = channelFromFrequency(result.frequency),
+                                    band = bandFromFrequency(result.frequency),
+                                    security = securityLabel(result.capabilities ?: "")
                                 )
                             }
                             .distinctBy { listOf(it.ssid, it.frequency, it.rssi) }
@@ -116,6 +157,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+
+            LaunchedEffect(Unit) { refreshNetworks?.invoke() }
 
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -133,14 +176,15 @@ class MainActivity : ComponentActivity() {
                         item {
                             Text("OAXACA / NETWORK TOOLS", color = Color.Gray, style = MaterialTheme.typography.labelMedium)
                             Text("WiFi Analyzer", color = Color.White, style = MaterialTheme.typography.headlineLarge)
-                            Text("Diagnóstico y asistente de tu red", color = Color.LightGray)
+                            Text("Centro de diagnóstico de tu red", color = Color.LightGray)
                         }
+
                         item {
                             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF191919)), shape = RoundedCornerShape(20.dp)) {
                                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                                    Text("ESCANEO", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                                    Text("ESTADO DE RED", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
                                     Text(status, color = Color.White)
-                                    Spacer(Modifier.height(12.dp))
+                                    Spacer(Modifier.height(10.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(onClick = { requestScan() }, modifier = Modifier.weight(1f)) {
                                             Icon(Icons.Default.Refresh, contentDescription = null)
@@ -148,75 +192,99 @@ class MainActivity : ComponentActivity() {
                                         }
                                         OutlinedButton(
                                             onClick = {
-                                                if (!testingInternet) {
-                                                    testingInternet = true
-                                                    internetTest = InternetTest("Comprobando conexión HTTPS…")
+                                                if (!testingLatency) {
+                                                    testingLatency = true
+                                                    latency = LatencyTest(null, null, null, null, null, 0, 0, "Midiendo estabilidad HTTPS…")
                                                     scope.launch {
-                                                        internetTest = withContext(Dispatchers.IO) { testInternet() }
-                                                        testingInternet = false
+                                                        val result = withContext(Dispatchers.IO) { runLatencyTest() }
+                                                        latency = result
+                                                        testingLatency = false
+                                                        if (result.averageMs != null) {
+                                                            val record = TestHistory(
+                                                                System.currentTimeMillis(),
+                                                                result.averageMs,
+                                                                result.jitterMs ?: 0,
+                                                                result.failures
+                                                            )
+                                                            saveHistory(record)
+                                                            history = loadHistory()
+                                                        }
                                                     }
                                                 }
                                             },
                                             modifier = Modifier.weight(1f),
-                                            enabled = !testingInternet
+                                            enabled = !testingLatency
                                         ) {
-                                            Text(if (testingInternet) "Probando…" else "Probar Internet")
+                                            Text(if (testingLatency) "Midiendo…" else "Estabilidad")
                                         }
                                     }
-                                    internetTest?.let {
-                                        Spacer(Modifier.height(8.dp))
-                                        Text(
-                                            it.message + (it.milliseconds?.let { ms -> " · ${ms} ms" } ?: ""),
-                                            color = Color.LightGray,
-                                            style = MaterialTheme.typography.bodySmall
-                                        )
-                                    }
+                                    latency?.let { LatencyResultCard(it) }
                                     Spacer(Modifier.height(8.dp))
                                     OutlinedButton(
-                                        onClick = {
-                                            if (!testingSpeed) {
-                                                testingSpeed = true
-                                                speedTest = SpeedTest("Midiendo descarga (aprox. 3 MB)…")
-                                                scope.launch {
-                                                    speedTest = withContext(Dispatchers.IO) { testDownloadSpeed() }
-                                                    testingSpeed = false
-                                                }
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                        enabled = !testingSpeed
+                                        onClick = { openFullSpeedTest() },
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Text(if (testingSpeed) "Midiendo…" else "Medir velocidad de descarga")
+                                        Text("Prueba completa de velocidad ↗")
                                     }
-                                    speedTest?.let {
-                                        Spacer(Modifier.height(6.dp))
-                                        Text(
-                                            it.message + (it.mbps?.let { value -> " · ${String.format(Locale.US, "%.2f", value)} Mbps" } ?: ""),
-                                            color = Color.LightGray,
-                                            style = MaterialTheme.typography.bodySmall
-                                        )
+                                    Text(
+                                        "La prueba completa se abre en speed.cloudflare.com. La prueba de estabilidad mide solicitudes HTTPS, no ping ICMP.",
+                                        color = Color.Gray,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            }
+                        }
+
+                        item { ConnectionCard(connected) }
+                        item { RouterPanelCard(gateway = gateway, onOpen = { openRouterPanel(gateway) }) }
+                        item { SmartAdvisor(networks, connected, usage, onUsageChange = { usage = it }) }
+                        item { ChannelAdvice(networks) }
+
+                        item {
+                            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF191919)), shape = RoundedCornerShape(18.dp)) {
+                                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("HISTORIAL LOCAL", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                                    Text("Últimas pruebas de estabilidad", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                                    if (history.isEmpty()) {
+                                        Text("Aún no hay pruebas guardadas.", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                                    } else {
+                                        history.take(5).forEach { item ->
+                                            Row(
+                                                Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(formatDate(item.timestamp), color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                                                Text("${item.averageMs} ms · variación ${item.jitterMs} ms", color = Color.White, style = MaterialTheme.typography.bodySmall)
+                                            }
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = { shareReport(connected, networks, latency, history.firstOrNull()) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Compartir reporte de diagnóstico")
                                     }
                                 }
                             }
                         }
-                        item { RouterPanelCard(gateway = gateway, onOpen = { openRouterPanel(gateway) }) }
-                        item { SmartAdvisor(networks = networks, connected = connected) }
-                        item { ChannelAdvice(networks) }
+
                         item {
-                            Text("REDES DETECTADAS", color = Color.Gray, style = MaterialTheme.typography.labelMedium)
+                            Text("REDES DETECTADAS · ${networks.size}", color = Color.Gray, style = MaterialTheme.typography.labelMedium)
                         }
                         if (networks.isEmpty()) {
                             item {
-                                Box(Modifier.fillMaxWidth().height(110.dp), contentAlignment = Alignment.Center) {
+                                Box(Modifier.fillMaxWidth().height(100.dp), contentAlignment = Alignment.Center) {
                                     Text("Pulsa Escanear para buscar redes cercanas.", color = Color.Gray)
                                 }
                             }
                         } else {
                             items(networks) { network -> NetworkCard(network) }
                         }
+
                         item {
                             Text(
-                                "El asistente recomienda; los cambios del router requieren confirmación en su panel.",
+                                "El asistente analiza datos del teléfono y guarda el historial solo en este dispositivo. No cambia automáticamente la configuración del router.",
                                 color = Color.Gray,
                                 style = MaterialTheme.typography.bodySmall
                             )
@@ -227,45 +295,54 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun gatewayAddress(): String? {
+    private fun loadHistory(): List<TestHistory> {
+        val raw = getSharedPreferences("oaxaca_wifi", Context.MODE_PRIVATE)
+            .getString("latency_history", "") ?: ""
+        return raw.split(";").mapNotNull { row ->
+            val values = row.split(",")
+            if (values.size != 4) return@mapNotNull null
+            val timestamp = values[0].toLongOrNull() ?: return@mapNotNull null
+            val avg = values[1].toLongOrNull() ?: return@mapNotNull null
+            val jitter = values[2].toLongOrNull() ?: return@mapNotNull null
+            val failures = values[3].toIntOrNull() ?: return@mapNotNull null
+            TestHistory(timestamp, avg, jitter, failures)
+        }.sortedByDescending { it.timestamp }.take(5)
+    }
+
+    private fun saveHistory(record: TestHistory) {
+        val all = (listOf(record) + loadHistory()).take(5)
+        val raw = all.joinToString(";") { "${it.timestamp},${it.averageMs},${it.jitterMs},${it.failures}" }
+        getSharedPreferences("oaxaca_wifi", Context.MODE_PRIVATE)
+            .edit().putString("latency_history", raw).apply()
+    }
+
+    private fun readConnectedWifi(): ConnectedWifi? {
+        if (!hasLocationPermission()) return null
         return try {
             @Suppress("DEPRECATION")
-            val gateway = wifi.dhcpInfo.gateway
-            if (gateway == 0) return null
-            val address = listOf(
-                gateway and 0xff,
-                (gateway shr 8) and 0xff,
-                (gateway shr 16) and 0xff,
-                (gateway shr 24) and 0xff
-            ).joinToString(".")
-            if (isPrivateIpv4(address)) address else null
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun connectedWifi(): ConnectedWifi? {
-        return try {
-            val info = wifi.connectionInfo
+            val info = wifi.connectionInfo ?: return null
+            val dhcp = wifi.dhcpInfo
             val ssid = info.ssid?.removeSurrounding("\"")?.takeIf {
                 it.isNotBlank() && it != "<unknown ssid>"
-            } ?: return null
-            ConnectedWifi(ssid, info.rssi, info.frequency, channelFromFrequency(info.frequency))
+            } ?: "SSID no disponible"
+            val freq = info.frequency
+            val standardNumber = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) info.wifiStandard else 0
+            ConnectedWifi(
+                ssid = ssid,
+                rssi = info.rssi,
+                frequency = freq,
+                channel = channelFromFrequency(freq),
+                band = bandFromFrequency(freq),
+                linkSpeed = info.linkSpeed,
+                standard = wifiStandardName(standardNumber),
+                localIp = intToIpv4(dhcp.ipAddress),
+                gateway = intToIpv4(dhcp.gateway),
+                dns1 = intToIpv4(dhcp.dns1),
+                dns2 = intToIpv4(dhcp.dns2)
+            )
         } catch (_: Exception) {
             null
         }
-    }
-
-    private fun openRouterPanel(gateway: String?) {
-        if (gateway == null) {
-            updateStatus?.invoke("No pude detectar la puerta de enlace. Conéctate al Wi-Fi de tu router.")
-            return
-        }
-        startActivity(
-            Intent(this, RouterBrowserActivity::class.java)
-                .putExtra(RouterBrowserActivity.EXTRA_GATEWAY, gateway)
-        )
     }
 
     private fun hasLocationPermission(): Boolean =
@@ -274,12 +351,9 @@ class MainActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     private fun isLocationEnabled(): Boolean {
         val manager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            manager.isLocationEnabled
-        } else {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) manager.isLocationEnabled else
             manager.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
                 manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
-        }
     }
 
     private fun requestScan() {
@@ -300,19 +374,16 @@ class MainActivity : ComponentActivity() {
             updateStatus?.invoke("Activa el Wi-Fi del teléfono e inténtalo de nuevo.")
             return
         }
-
         val now = SystemClock.elapsedRealtime()
         if (lastScanAt != 0L && now - lastScanAt < 12_000L) {
             refreshNetworks?.invoke()
             updateStatus?.invoke("Android limita los escaneos. Espera unos segundos y vuelve a intentar.")
             return
         }
-
         lastScanAt = now
         try {
-            if (wifi.startScan()) {
-                updateStatus?.invoke("Buscando redes… los resultados aparecerán al terminar.")
-            } else {
+            if (wifi.startScan()) updateStatus?.invoke("Buscando redes… los resultados aparecerán al terminar.")
+            else {
                 updateStatus?.invoke("Android no inició un escaneo nuevo; mostrando resultados disponibles.")
                 refreshNetworks?.invoke()
             }
@@ -321,12 +392,47 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onDestroy() {
-        try {
-            unregisterReceiver(scanReceiver)
-        } catch (_: Exception) {
-            // Receiver may already be unregistered.
+    private fun openRouterPanel(gateway: String?) {
+        if (gateway == null || !isPrivateIpv4(gateway)) {
+            updateStatus?.invoke("No pude detectar la puerta de enlace del router.")
+            return
         }
+        startActivity(Intent(this, RouterBrowserActivity::class.java).putExtra(RouterBrowserActivity.EXTRA_GATEWAY, gateway))
+    }
+
+    private fun openFullSpeedTest() {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://speed.cloudflare.com")))
+        } catch (_: Exception) {
+            updateStatus?.invoke("No hay un navegador disponible.")
+        }
+    }
+
+    private fun shareReport(
+        connected: ConnectedWifi?,
+        networks: List<WifiNetwork>,
+        latency: LatencyTest?,
+        lastHistory: TestHistory?
+    ) {
+        val connectionText = connected?.let {
+            "Banda: ${it.band}\nCanal: ${it.channel}\nSeñal: ${it.rssi} dBm\nVelocidad de enlace reportada por Android: ${it.linkSpeed} Mbps\nEstándar: ${it.standard}"
+        } ?: "Conexión Wi-Fi: no identificada"
+        val latencyText = latency?.averageMs?.let {
+            "Estabilidad HTTPS: promedio ${it} ms; variación ${latency.jitterMs ?: 0} ms; fallos ${latency.failures}"
+        } ?: lastHistory?.let {
+            "Última prueba: promedio ${it.averageMs} ms; variación ${it.jitterMs} ms; fallos ${it.failures}"
+        } ?: "Prueba de estabilidad: sin datos"
+        val report = "OAXACA WiFi Analyzer 1.3.0\n$connectionText\nRedes visibles: ${networks.size}\n$latencyText\n\nReporte sin SSID ni dirección IP."
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Diagnóstico Wi-Fi")
+            putExtra(Intent.EXTRA_TEXT, report)
+        }
+        startActivity(Intent.createChooser(send, "Compartir diagnóstico"))
+    }
+
+    override fun onDestroy() {
+        try { unregisterReceiver(scanReceiver) } catch (_: Exception) { }
         super.onDestroy()
     }
 }
@@ -341,13 +447,12 @@ class RouterBrowserActivity : Activity() {
             finish()
             return
         }
-
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(AndroidColor.rgb(8, 8, 8))
         }
         val header = TextView(this).apply {
-            text = "PANEL DEL ROUTER  ·  $gateway\nSolo se permiten páginas de este router."
+            text = "PANEL DEL ROUTER  ·  $gateway\nInicia sesión en tu equipo. La app no guarda tu contraseña."
             setTextColor(AndroidColor.WHITE)
             textSize = 15f
             setPadding(20, 22, 20, 18)
@@ -367,15 +472,8 @@ class RouterBrowserActivity : Activity() {
             }
         }
         routerWebView = browser
-        root.addView(header, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
-        root.addView(browser, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            0,
-            1f
-        ))
+        root.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(browser, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
         browser.loadUrl("http://$gateway")
     }
@@ -387,34 +485,62 @@ class RouterBrowserActivity : Activity() {
     }
 
     override fun onDestroy() {
-        routerWebView?.apply {
-            stopLoading()
-            destroy()
-        }
+        routerWebView?.apply { stopLoading(); destroy() }
         routerWebView = null
         super.onDestroy()
     }
 
-    companion object {
-        const val EXTRA_GATEWAY = "router_gateway"
-    }
+    companion object { const val EXTRA_GATEWAY = "router_gateway" }
+}
+
+private fun intToIpv4(value: Int): String {
+    if (value == 0) return "—"
+    return listOf(
+        value and 0xff,
+        (value shr 8) and 0xff,
+        (value shr 16) and 0xff,
+        (value shr 24) and 0xff
+    ).joinToString(".")
 }
 
 private fun isPrivateIpv4(value: String): Boolean {
     val parts = value.split(".").mapNotNull { it.toIntOrNull() }
     if (parts.size != 4 || parts.any { it !in 0..255 }) return false
-    return parts[0] == 10 ||
-        (parts[0] == 192 && parts[1] == 168) ||
-        (parts[0] == 172 && parts[1] in 16..31) ||
-        (parts[0] == 169 && parts[1] == 254)
+    return parts[0] == 10 || (parts[0] == 192 && parts[1] == 168) ||
+        (parts[0] == 172 && parts[1] in 16..31) || (parts[0] == 169 && parts[1] == 254)
+}
+
+private fun bandFromFrequency(frequency: Int): String = when (frequency) {
+    in 2400..2500 -> "2.4 GHz"
+    in 4900..5924 -> "5 GHz"
+    in 5925..7125 -> "6 GHz"
+    else -> "Banda desconocida"
 }
 
 private fun channelFromFrequency(frequency: Int): Int = when {
     frequency == 2484 -> 14
     frequency in 2412..2472 -> (frequency - 2407) / 5
-    frequency in 5000..5900 -> (frequency - 5000) / 5
-    frequency in 5955..7115 -> (frequency - 5950) / 5
+    frequency in 4900..5924 -> (frequency - 5000) / 5
+    frequency in 5925..7125 -> (frequency - 5950) / 5
     else -> 0
+}
+
+private fun securityLabel(capabilities: String): String = when {
+    capabilities.contains("WPA3", ignoreCase = true) -> "WPA3"
+    capabilities.contains("WPA2", ignoreCase = true) -> "WPA2"
+    capabilities.contains("WPA", ignoreCase = true) -> "WPA"
+    capabilities.contains("WEP", ignoreCase = true) -> "WEP"
+    capabilities.contains("ESS", ignoreCase = true) -> "Abierta / sin dato"
+    else -> "No disponible"
+}
+
+private fun wifiStandardName(standard: Int): String = when (standard) {
+    1 -> "802.11a/b/g"
+    4 -> "Wi-Fi 4 (802.11n)"
+    5 -> "Wi-Fi 5 (802.11ac)"
+    6 -> "Wi-Fi 6 (802.11ax)"
+    8 -> "Wi-Fi 7 (802.11be)"
+    else -> "No disponible"
 }
 
 private fun signalLabel(dbm: Int): String = when {
@@ -425,50 +551,113 @@ private fun signalLabel(dbm: Int): String = when {
     else -> "Débil"
 }
 
-private fun testInternet(): InternetTest {
-    val connection = URL("https://connectivitycheck.gstatic.com/generate_204").openConnection() as HttpURLConnection
-    return try {
-        connection.requestMethod = "GET"
-        connection.connectTimeout = 4_000
-        connection.readTimeout = 4_000
-        connection.instanceFollowRedirects = false
-        val start = SystemClock.elapsedRealtime()
-        val code = connection.responseCode
-        val elapsed = SystemClock.elapsedRealtime() - start
-        if (code == 204) InternetTest("Internet disponible · prueba HTTPS", elapsed)
-        else InternetTest("El servidor respondió con HTTP $code", elapsed)
+private fun runLatencyTest(): LatencyTest {
+    val samples = mutableListOf<Long>()
+    var failures = 0
+    repeat(5) {
+        var connection: HttpURLConnection? = null
+        try {
+            connection = URL("https://connectivitycheck.gstatic.com/generate_204").openConnection() as HttpURLConnection
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 3_500
+            connection.readTimeout = 3_500
+            connection.instanceFollowRedirects = false
+            val start = SystemClock.elapsedRealtime()
+            val code = connection.responseCode
+            val elapsed = SystemClock.elapsedRealtime() - start
+            if (code == 204) samples.add(elapsed) else failures++
+        } catch (_: Exception) {
+            failures++
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    val dnsStart = SystemClock.elapsedRealtime()
+    val dnsTime = try {
+        InetAddress.getAllByName("example.com")
+        SystemClock.elapsedRealtime() - dnsStart
     } catch (_: Exception) {
-        InternetTest("No se pudo completar la prueba de Internet")
-    } finally {
-        connection.disconnect()
+        null
+    }
+
+    val average = if (samples.isNotEmpty()) samples.average().roundToLong() else null
+    val jitter = if (samples.size > 1) {
+        samples.zipWithNext { a, b -> abs(a - b).toDouble() }.average().roundToLong()
+    } else null
+    return LatencyTest(
+        averageMs = average,
+        jitterMs = jitter,
+        minMs = samples.minOrNull(),
+        maxMs = samples.maxOrNull(),
+        dnsMs = dnsTime,
+        successes = samples.size,
+        failures = failures,
+        note = if (samples.isEmpty()) "No se pudo completar la prueba. Revisa la conexión." else
+            "5 solicitudes HTTPS; el tiempo depende también del servidor y la ruta."
+    )
+}
+
+private fun formatDate(timestamp: Long): String =
+    SimpleDateFormat("dd/MM HH:mm", Locale("es", "MX")).format(Date(timestamp))
+
+@Composable
+private fun LatencyResultCard(result: LatencyTest) {
+    Spacer(Modifier.height(8.dp))
+    if (result.averageMs == null) {
+        Text(result.note, color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+    } else {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Metric("Promedio", "${result.averageMs} ms")
+            Metric("Variación", "${result.jitterMs ?: 0} ms")
+            Metric("Fallos", "${result.failures}/5")
+        }
+        Text(
+            "Mín. ${result.minMs} ms · Máx. ${result.maxMs} ms · DNS ${result.dnsMs?.let { "${it} ms" } ?: "sin dato"}",
+            color = Color.LightGray,
+            style = MaterialTheme.typography.bodySmall
+        )
+    }
+    Text(result.note, color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable
+private fun Metric(label: String, value: String) {
+    Column {
+        Text(label, color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+        Text(value, color = Color.White, style = MaterialTheme.typography.titleMedium)
     }
 }
 
-private fun testDownloadSpeed(): SpeedTest {
-    val connection = URL("https://speed.cloudflare.com/__down?bytes=3000000").openConnection() as HttpURLConnection
-    return try {
-        connection.requestMethod = "GET"
-        connection.connectTimeout = 10_000
-        connection.readTimeout = 15_000
-        connection.setRequestProperty("Cache-Control", "no-cache")
-        val start = SystemClock.elapsedRealtime()
-        var total = 0L
-        connection.inputStream.use { input ->
-            val buffer = ByteArray(16 * 1024)
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                total += count
-                if (total >= 3_000_000L) break
+@Composable
+private fun ConnectionCard(connected: ConnectedWifi?) {
+    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF191919)), shape = RoundedCornerShape(18.dp)) {
+        Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Text("TU CONEXIÓN", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+            if (connected == null) {
+                Text("Conéctate al Wi-Fi y pulsa Escanear para ver los datos.", color = Color.LightGray)
+            } else {
+                Text(connected.ssid, color = Color.White, style = MaterialTheme.typography.titleMedium)
+                Text("${connected.band} · Canal ${connected.channel} · ${connected.rssi} dBm · ${signalLabel(connected.rssi)}", color = Color.LightGray)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Metric("Enlace", "${connected.linkSpeed} Mbps")
+                    Metric("Estándar", connected.standard)
+                }
+                HorizontalDivider(color = Color.DarkGray)
+                InfoRow("IP local", connected.localIp)
+                InfoRow("Router / gateway", connected.gateway)
+                InfoRow("DNS 1", connected.dns1)
+                InfoRow("DNS 2", connected.dns2)
             }
         }
-        val seconds = ((SystemClock.elapsedRealtime() - start).coerceAtLeast(1L)) / 1000.0
-        if (total == 0L) SpeedTest("No se recibieron datos para medir la descarga")
-        else SpeedTest("Descarga aproximada · se usaron ${total / 1_000_000.0} MB", total * 8.0 / seconds / 1_000_000.0)
-    } catch (_: Exception) {
-        SpeedTest("Falló la prueba de descarga. Inténtalo otra vez.")
-    } finally {
-        connection.disconnect()
+    }
+}
+
+@Composable
+private fun InfoRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+        Text(value, color = Color.White, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -479,47 +668,66 @@ private fun RouterPanelCard(gateway: String?, onOpen: () -> Unit) {
             Text("ADMINISTRACIÓN DEL ROUTER", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
             Text(gateway ?: "Router no detectado", color = Color.White, style = MaterialTheme.typography.titleMedium)
             Text(
-                if (gateway != null) "Abre el panel local del equipo para iniciar sesión y revisar sus ajustes."
-                else "Conéctate al Wi-Fi del router para detectar su dirección de acceso.",
+                if (gateway != null) "Abre el panel local del equipo para revisar sus ajustes."
+                else "Conéctate al Wi-Fi del router para detectar su dirección.",
                 color = Color.LightGray,
                 style = MaterialTheme.typography.bodySmall
             )
             Button(onClick = onOpen, enabled = gateway != null, modifier = Modifier.fillMaxWidth()) {
                 Text("Abrir panel del router")
             }
-            Text("La contraseña se introduce únicamente en el panel del router; la app no la solicita ni la guarda.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+            Text("La contraseña se introduce en el panel del router. La app no la solicita ni la guarda.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
 
 @Composable
-private fun SmartAdvisor(networks: List<WifiNetwork>, connected: ConnectedWifi?) {
-    val channels = listOf(1, 6, 11)
-    val counts = channels.associateWith { channel ->
+private fun SmartAdvisor(
+    networks: List<WifiNetwork>,
+    connected: ConnectedWifi?,
+    usage: UsageMode,
+    onUsageChange: (UsageMode) -> Unit
+) {
+    val channels24 = listOf(1, 6, 11)
+    val channelCounts = channels24.associateWith { channel ->
         networks.count { it.band == "2.4 GHz" && it.channel == channel }
     }
-    val recommendation = when {
+    val bestChannel = channels24.minByOrNull { channelCounts[it] ?: 0 } ?: 1
+    val advice = when {
         connected == null ->
-            "Conéctate al Wi-Fi y pulsa Escanear. Así podré comparar la señal de tu conexión con las redes cercanas."
-        connected.frequency >= 5000 && connected.rssi <= -75 ->
-            "Tu conexión de 5 GHz llega débil (${connected.rssi} dBm). Prueba acercarte al router o usar 2.4 GHz si necesitas más alcance."
-        connected.frequency in 2400..2500 -> {
-            val best = channels.minByOrNull { counts[it] ?: 0 } ?: 1
-            "Estás conectado a 2.4 GHz. Entre las redes visibles, el canal $best tiene menos redes detectadas. Puedes probarlo desde el panel del router y comparar después."
-        }
-        connected.frequency >= 5000 ->
-            "La señal de 5 GHz se ve razonable (${connected.rssi} dBm). Suele convenir cuando estás cerca del router; compara la descarga en el mismo lugar."
+            "Conéctate a tu router y escanea. Necesito la banda y la señal actuales para darte una recomendación concreta."
+        usage == UsageMode.GAMING && connected.rssi >= -67 && connected.band != "2.4 GHz" ->
+            "La señal actual es buena para probar juegos por Wi-Fi. Mantén el teléfono cerca del router y compara la estabilidad; el ping también depende de Netwey y del servidor del juego."
+        usage == UsageMode.GAMING && connected.band == "2.4 GHz" ->
+            "Para jugar, prueba 5 GHz si el router la ofrece y llegas con buena señal. Si estás lejos, acércate primero; una señal débil puede ser peor que 2.4 GHz."
+        usage == UsageMode.STREAMING && connected.rssi >= -70 ->
+            "La señal actual parece suficiente para probar streaming. Si hay pausas, acerca el dispositivo al router y compara una prueba en 5 GHz."
+        usage == UsageMode.STREAMING ->
+            "La señal llega débil. Acerca el dispositivo al router o prueba 2.4 GHz si necesitas más alcance."
+        connected.rssi <= -75 ->
+            "La señal es débil. Cambiar el canal no arregla una señal baja: prueba otra ubicación del router o acércate."
+        connected.band == "2.4 GHz" ->
+            "Para mayor alcance, 2.4 GHz puede ayudar. Entre las redes visibles, el canal $bestChannel tiene menos redes detectadas; verifica el resultado desde el panel del router."
         else ->
-            "No pude identificar la banda de tu conexión. Vuelve a escanear con Ubicación activada."
+            "La señal está en un nivel ${signalLabel(connected.rssi).lowercase(Locale("es", "MX"))}. Compara la velocidad y estabilidad antes y después de mover el router."
     }
+
     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF191919)), shape = RoundedCornerShape(18.dp)) {
-        Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Text("ASISTENTE INTELIGENTE · LOCAL", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
-            Text("Recomendación para tu Wi-Fi", color = Color.White, style = MaterialTheme.typography.titleMedium)
-            Text(connected?.let { "Conectado: ${it.ssid} · ${it.rssi} dBm" } ?: "Conexión actual no identificada", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
-            Text(recommendation, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+        Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("ASISTENTE OAXACA · RECOMENDADOR LOCAL", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+            Text("¿Para qué usas tu Wi-Fi?", color = Color.White, style = MaterialTheme.typography.titleMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                UsageMode.values().forEach { mode ->
+                    FilterChip(
+                        selected = usage == mode,
+                        onClick = { onUsageChange(mode) },
+                        label = { Text(mode.label) }
+                    )
+                }
+            }
+            Text(advice, color = Color.White, style = MaterialTheme.typography.bodyMedium)
             Text(
-                "Analiza tus mediciones en el teléfono; no envía datos a una IA en la nube ni cambia el router automáticamente.",
+                "Las recomendaciones se calculan en el teléfono. No es una IA en la nube ni aplica cambios automáticamente.",
                 color = Color.Gray,
                 style = MaterialTheme.typography.bodySmall
             )
@@ -529,29 +737,39 @@ private fun SmartAdvisor(networks: List<WifiNetwork>, connected: ConnectedWifi?)
 
 @Composable
 private fun ChannelAdvice(networks: List<WifiNetwork>) {
-    val channels = listOf(1, 6, 11)
-    val counts = channels.associateWith { channel ->
+    val channels24 = listOf(1, 6, 11)
+    val counts24 = channels24.associateWith { channel ->
         networks.count { it.band == "2.4 GHz" && it.channel == channel }
     }
-    val recommended = channels.minByOrNull { counts[it] ?: 0 }
+    val channels5 = listOf(36, 40, 44, 48, 149, 153, 157, 161, 165)
+    val counts5 = channels5.associateWith { channel ->
+        networks.count { it.band == "5 GHz" && it.channel == channel }
+    }
+    val best24 = channels24.minByOrNull { counts24[it] ?: 0 }
+    val best5 = channels5.minByOrNull { counts5[it] ?: 0 }
+    val count6 = networks.count { it.band == "6 GHz" }
     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF191919)), shape = RoundedCornerShape(18.dp)) {
-        Column(Modifier.fillMaxWidth().padding(14.dp)) {
-            Text("ANÁLISIS DE CANALES · 2.4 GHz", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Text("ANÁLISIS DE CANALES", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+            Text("2.4 GHz", color = Color.White, style = MaterialTheme.typography.titleMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                channels.forEach { channel ->
+                channels24.forEach { channel ->
                     Column(Modifier.weight(1f)) {
-                        Text("CH $channel", color = Color.White, style = MaterialTheme.typography.titleMedium)
-                        Text("${counts[channel] ?: 0} redes", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                        Text("CH $channel", color = Color.White)
+                        Text("${counts24[channel] ?: 0} redes", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
+            Text(best24?.let { "Menos redes visibles: canal $it" } ?: "Escanea para comparar", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+            HorizontalDivider(color = Color.DarkGray)
+            Text("5 GHz", color = Color.White, style = MaterialTheme.typography.titleMedium)
             Text(
-                recommended?.let { "Menos redes visibles: canal $it" } ?: "Escanea para comparar canales",
-                color = Color.White,
-                style = MaterialTheme.typography.bodyMedium
+                "Menos redes en canales observados: ${best5 ?: "sin dato"} · 6 GHz detectadas: $count6",
+                color = Color.LightGray,
+                style = MaterialTheme.typography.bodySmall
             )
             Text(
-                "Cuenta redes detectadas; no mide toda la interferencia ni garantiza el mejor canal.",
+                "Solo cuenta redes visibles en canales seleccionados. No mide toda la interferencia, el ancho del canal ni garantiza el mejor canal.",
                 color = Color.Gray,
                 style = MaterialTheme.typography.bodySmall
             )
@@ -569,7 +787,7 @@ private fun NetworkCard(network: WifiNetwork) {
             }
             Spacer(Modifier.height(5.dp))
             Text("${network.band} · Canal ${network.channel} · ${network.rssi} dBm", color = Color.LightGray)
-            Text("${network.frequency} MHz", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+            Text("${network.frequency} MHz · ${network.security}", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(8.dp))
             LinearProgressIndicator(
                 progress = { ((network.rssi + 100).coerceIn(0, 100)) / 100f },
