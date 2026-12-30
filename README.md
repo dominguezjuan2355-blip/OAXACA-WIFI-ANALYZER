@@ -2,7 +2,7 @@
 
 Aplicación Android nativa en Kotlin + Jetpack Compose para diagnosticar redes Wi-Fi cercanas.
 
-## Funciones de la versión 1.1.0
+## Funciones de la versión 1.1.1
 - Escaneo de redes cercanas que Android permita consultar.
 - SSID, banda, canal, frecuencia e intensidad RSSI.
 - Etiqueta de calidad de señal y barra visual.
